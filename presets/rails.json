@@ -1,0 +1,42 @@
+{
+  "auth": {
+    "loginPath": "/users/sign_in",
+    "successPathNot": "/users/sign_in"
+  },
+  "serve": {
+    "command": "bin/rails server -p {port} -b 127.0.0.1",
+    "prepare": [
+      "bundle install --quiet"
+    ],
+    "copy": [
+      ".env",
+      "config/master.key",
+      "config/credentials/development.key"
+    ],
+    "healthPath": "/up"
+  },
+  "crawl": {
+    "exclude": [
+      "sign_out",
+      "signout",
+      "logout",
+      "log_out",
+      "\\.pdf$",
+      "\\.csv$",
+      "\\.xlsx$",
+      "\\.zip$",
+      "/delete",
+      "/destroy",
+      "/discard",
+      "/archive",
+      "/remove",
+      "/impersonat",
+      "/rails/",
+      "/letter_opener",
+      "/flipper",
+      "/api-docs",
+      "/admin/configurations",
+      "/users/sign_out"
+    ]
+  }
+}

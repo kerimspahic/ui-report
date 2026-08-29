@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Install ui-report on this machine.
+#
+# Two ways in, one script:
+#   curl -fsSL https://raw.githubusercontent.com/kerimspahic/ui-report/main/bin/install | bash
+#   ./bin/install          (from a clone you already have)
+#
+# Piped, it clones the repository to ~/.ui-report/repo; from a clone, it uses
+# that clone where it stands. Either way the `uireport` command is a symlink
+# into a checkout, so `git pull` — or re-running this — updates everybody.
+set -euo pipefail
+
+# <owner>/<name>, or a full clone URL for a fork or another host.
+REPO_SLUG="${UIREPORT_REPO:-kerimspahic/ui-report}"
+BRANCH="${UIREPORT_BRANCH:-main}"
+HOME_DIR="${UIREPORT_DIR:-$HOME/.ui-report}"
+LINK="$HOME_DIR/uireport"
+
+WANT_ALIAS=1
+WANT_SKILL=1
+for a in "$@"; do
+  case "$a" in
+    --no-alias) WANT_ALIAS=0 ;;
+    --no-skill) WANT_SKILL=0 ;;
+    --alias) ;;                      # the old flag; the alias is the default now
+    -h|--help) printf 'usage: install [--no-alias] [--no-skill]\n'; exit 0 ;;
+    *) printf 'unknown option: %s\n' "$a" >&2; exit 2 ;;
+  esac
+done
+
+if [ -t 2 ]; then
+  B=$'\033[1m'; G=$'\033[32m'; Y=$'\033[33m'; RD=$'\033[31m'; N=$'\033[0m'
+else
+  B=''; G=''; Y=''; RD=''; N=''
+fi
+bold() { printf '%s%s%s\n' "$B" "$1" "$N"; }
+ok()   { printf '%s✓%s %s\n' "$G" "$N" "$1"; }
+warn() { printf '%s!%s %s\n' "$Y" "$N" "$1" >&2; }
+fail() { printf '%s✗%s %s\n' "$RD" "$N" "$1" >&2; exit 1; }
+
+# --------------------------------------------------------------- requirements
+
+command -v git  >/dev/null || fail 'git is required (it is also how the "before" version is checked out)'
+command -v node >/dev/null || fail 'node 18 or newer is required — https://nodejs.org'
+command -v npm  >/dev/null || fail 'npm is required'
+node -e 'process.exit(+process.versions.node.split(".")[0] >= 18 ? 0 : 1)' \
+  || fail "node 18 or newer is required (this is $(node -v))"
+
+have_chrome() {
+  [ -x '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' ] && return 0
+  [ -x "$HOME/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ] && return 0
+  command -v google-chrome >/dev/null || command -v google-chrome-stable >/dev/null
+}
+
+# ---------------------------------------------------------------- the checkout
+
+SELF="${BASH_SOURCE[0]:-}"
+REPO=''
+if [ -n "$SELF" ] && [ -f "$SELF" ]; then
+  CANDIDATE="$(cd "$(dirname "$SELF")/.." && pwd)"
+  [ -f "$CANDIDATE/src/cli.js" ] && REPO="$CANDIDATE"
+fi
+
+if [ -z "$REPO" ]; then
+  # Piped from the network: fetch the repository ourselves.
+  REPO="$HOME_DIR/repo"
+  case "$REPO_SLUG" in
+    *://*|git@*|/*) URL="$REPO_SLUG" ;;      # a fork, another host, a path
+    *) URL="https://github.com/$REPO_SLUG.git" ;;
+  esac
+  if [ -d "$REPO/.git" ]; then
+    git -C "$REPO" fetch --quiet origin "$BRANCH"
+    git -C "$REPO" checkout --quiet "$BRANCH"
+    git -C "$REPO" merge --quiet --ff-only "origin/$BRANCH"
+    ok "updated $REPO"
+  else
+    mkdir -p "$(dirname "$REPO")"
+    git clone --quiet --branch "$BRANCH" "$URL" "$REPO"
+    ok "cloned $REPO_SLUG to $REPO"
+  fi
+fi
+
+# ------------------------------------------------------------------- install
+
+# Playwright drives the Chrome already on the machine, so its own browser
+# downloads (~500MB) are skipped. `npm run browsers` fetches them if wanted.
+( cd "$REPO" && PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm install --omit=dev --no-audit --no-fund --silent )
+ok 'installed playwright and axe-core'
+
+mkdir -p "$HOME_DIR"
+chmod +x "$REPO/src/cli.js"
+ln -sfn "$REPO/src/cli.js" "$LINK"
+ok "linked $LINK"
+
+add_alias() {
+  local rc="$1"
+  [ -f "$rc" ] || return 0
+  grep -q 'alias uireport=' "$rc" && return 0
+  printf '\n# ui-report — visual change reports\nalias uireport="node %s"\n' "$LINK" >> "$rc"
+  ok "added the uireport alias to ${rc##*/}"
+}
+if [ "$WANT_ALIAS" = 1 ]; then
+  add_alias "$HOME/.zshrc"
+  add_alias "$HOME/.bashrc"
+fi
+
+# Claude Code picks the skill up from here, so `uireport` is usable by asking.
+SKILL="$REPO/.claude/skills/ui-report"
+if [ "$WANT_SKILL" = 1 ] && [ -d "$HOME/.claude" ] && [ -d "$SKILL" ]; then
+  mkdir -p "$HOME/.claude/skills"
+  ln -sfn "$SKILL" "$HOME/.claude/skills/ui-report"
+  ok 'linked the ui-report skill for Claude Code'
+fi
+
+have_chrome || warn 'Google Chrome was not found. Install it, or run `npm run browsers` in the checkout and set "browser": "chromium" in uireport.config.json.'
+
+# ---------------------------------------------------------------- what next
+
+printf '\n'
+bold 'Installed. In the project you want a report for:'
+printf '  uireport init          write uireport.config.json, then fill in the two marked fields\n'
+printf '  uireport crawl --write add the screens it finds\n'
+printf '  uireport run --open    compare, write the report, open it\n\n'
+[ "$WANT_ALIAS" = 1 ] && printf 'The alias needs a new terminal. Until then: node %s\n\n' "$LINK"
+exit 0

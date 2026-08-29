@@ -1,0 +1,39 @@
+{
+  "name": "uireport",
+  "version": "1.0.0",
+  "description": "Visual and behavioural change reports for QA and customers. Compares two versions of a running web application and writes what changed on screen and what changed in the steps.",
+  "bin": {
+    "uireport": "src/cli.js"
+  },
+  "main": "src/cli.js",
+  "type": "commonjs",
+  "license": "MIT",
+  "files": [
+    "src",
+    "templates",
+    "presets",
+    "bin",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "uireport": "node src/cli.js",
+    "install-cli": "bash bin/install",
+    "browsers": "playwright install chromium firefox webkit"
+  },
+  "dependencies": {
+    "playwright": "^1.56.0",
+    "axe-core": "^4.13.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kerimspahic/ui-report.git"
+  },
+  "homepage": "https://github.com/kerimspahic/ui-report#readme",
+  "bugs": {
+    "url": "https://github.com/kerimspahic/ui-report/issues"
+  }
+}
