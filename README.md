@@ -15,6 +15,8 @@ The report is written for QA and for customers. It contains no files, no code,
 no function names, no branches and no commits — only what a person using the
 application could see for themselves.
 
+**[See what the report looks like →](https://kerimspahic.github.io/ui-report/)**
+
 ---
 
 ## Install

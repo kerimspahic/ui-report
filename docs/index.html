@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ui-report — what changed on screen</title>
+<meta name="description" content="Compares two versions of a web application and writes what changed on screen and what changed in the steps, as an HTML page and a PDF for QA and customers.">
+<style>
+:root {
+  --paper:#FBFAF8; --card:#FFFFFF; --ink:#14161A; --ink-2:#454B54; --ink-3:#7B838E;
+  --rule:#E4E1DB; --rule-2:#D6D2CA; --accent:#1E3A5F;
+  --added:#1F7A4D; --removed:#B4232A; --moved:#B45309; --resized:#2563A8; --diffink:#D61F69;
+  --sans:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,Helvetica,Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:400 15px/1.55 var(--sans);font-variant-numeric:tabular-nums;-webkit-font-smoothing:antialiased}
+h1,h2,h3{margin:0;letter-spacing:-.02em;font-weight:650}
+p{margin:0 0 12px}
+a{color:var(--accent);text-decoration:none;border-bottom:1px solid rgba(30,58,95,.25)}
+section{max-width:1080px;margin:0 auto;padding:40px 28px}
+.eyebrow{font:600 10px/1.3 var(--sans);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-3);margin-bottom:14px}
+.cover h1{font-size:46px;line-height:1.04;letter-spacing:-.035em;max-width:15ch}
+.tagline{margin-top:14px;font-size:18px;color:var(--ink-2);max-width:60ch}
+.install{margin-top:26px;background:var(--ink);color:#F4F3F0;border-radius:8px;padding:14px 16px;font:13px/1.5 var(--mono);overflow-x:auto;white-space:nowrap}
+.install .p{color:#7B838E}
+.hr{border:0;border-top:1px solid var(--rule);max-width:1080px;margin:0 auto}
+
+/* ------------------------------------------------------------- the demo */
+.demo{background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:22px}
+.demo-head{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin-bottom:6px}
+.demo-head h2{font-size:20px}
+.chips{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+.pill{background:#F2F0EC;border:1px solid var(--rule);border-radius:999px;padding:4px 10px;font-size:11px;color:var(--ink-2)}
+.sub{font-size:12.5px;color:var(--ink-3);margin:0 0 16px}
+.tabs{display:flex;gap:4px;margin-bottom:12px}
+.tab{font:500 12.5px var(--sans);padding:6px 12px;border:1px solid var(--rule);background:var(--card);color:var(--ink-2);border-radius:6px;cursor:pointer}
+.tab.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+.stage{position:relative}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.pane{border:1px solid var(--rule);border-radius:8px;overflow:hidden;background:#fff}
+.cap{font:600 10px/1.3 var(--sans);letter-spacing:.13em;text-transform:uppercase;color:var(--ink-3);padding:9px 12px;border-bottom:1px solid var(--rule);background:#FCFBF9}
+.hidden{display:none}
+
+/* the mock application screen */
+.app{position:relative;height:290px;padding:16px;font-size:12.5px;color:#1b1f25}
+.app .bar{display:flex;align-items:center;gap:8px;padding-bottom:11px;border-bottom:1px solid #ECEAE5;margin-bottom:14px}
+.app .dot{width:9px;height:9px;border-radius:50%;background:#D6D2CA}
+.app .brand{font-weight:650;font-size:12px;letter-spacing:-.01em}
+.app h3{font-size:16px;margin-bottom:3px}
+.app .muted{color:#8A929C;font-size:11.5px}
+.app .field{margin-top:11px}
+.app .lbl{font-size:10px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:#8A929C;margin-bottom:4px}
+.app .box{border:1px solid #DCD8D1;border-radius:5px;padding:7px 9px;background:#fff;font-size:12px}
+.app .total{display:flex;justify-content:space-between;align-items:baseline;margin-top:14px;padding-top:11px;border-top:1px solid #ECEAE5}
+.app .total b{font-size:19px;letter-spacing:-.02em}
+.btn{display:inline-block;margin-top:14px;background:#2563EB;color:#fff;border-radius:5px;padding:9px 18px;font-weight:600;font-size:12.5px}
+/* the "after" version: the button moved down, changed colour and grew */
+.v2 .btn{background:#059669;padding:12px 22px;border-radius:8px;margin-top:20px}
+
+/* markers drawn over the screens, the way the report draws them */
+.mk{position:absolute;border-radius:2px;pointer-events:none}
+.mk.ghost{border:1.5px dashed var(--moved);opacity:.75}
+.mk.moved{border:1.5px solid var(--moved)}
+.mk.added{border:1.5px solid var(--added)}
+.mk.restyled{border:1.5px solid var(--resized)}
+.mk .tag{position:absolute;top:-9px;left:-1px;font:600 8.5px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:#fff;padding:1px 5px;border-radius:3px;white-space:nowrap}
+.mk.moved .tag{background:var(--moved)} .mk.added .tag{background:var(--added)} .mk.restyled .tag{background:var(--resized)}
+.arrow{position:absolute;pointer-events:none;overflow:visible}
+
+/* the slider view */
+.onion{position:relative;border:1px solid var(--rule);border-radius:8px;overflow:hidden;--pos:50%}
+.onion .layer{position:absolute;inset:0}
+.onion .top{clip-path:inset(0 calc(100% - var(--pos)) 0 0);border-right:2px solid var(--diffink)}
+.onion .base{position:relative}
+.onion input{position:absolute;left:0;bottom:10px;width:100%;margin:0;z-index:5;-webkit-appearance:none;background:transparent}
+.onion input::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;border-radius:50%;background:var(--diffink);border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35);cursor:ew-resize}
+.onion input::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:var(--diffink);border:2px solid #fff;cursor:ew-resize}
+.hint{font-size:12px;color:var(--ink-3);margin:10px 0 0}
+
+/* the findings table */
+.t{width:100%;border-collapse:collapse;margin-top:20px;font-size:13.5px}
+.t th{text-align:left;font:600 10px/1.3 var(--sans);letter-spacing:.13em;text-transform:uppercase;color:var(--ink-3);padding:0 14px 8px 0;border-bottom:1px solid var(--rule-2)}
+.t td{padding:9px 14px 9px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+.t tr:last-child td{border-bottom:0}
+.kind{font-weight:600;white-space:nowrap}
+.kind.moved{color:var(--moved)} .kind.added{color:var(--added)} .kind.restyled{color:var(--resized)} .kind.reach{color:var(--ink-2)}
+.was{color:var(--ink-3);text-decoration:line-through solid rgba(123,131,142,.5)}
+.now{color:var(--ink);font-weight:550}
+.ar{color:var(--ink-3);margin:0 7px}
+.sw{display:inline-block;width:9px;height:9px;border-radius:2px;border:1px solid rgba(0,0,0,.15);margin-right:5px;vertical-align:-1px}
+.mono{font-family:var(--mono);font-size:12.5px}
+
+/* the rest of the page */
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:22px;margin-top:8px}
+.grid h3{font-size:15px;margin-bottom:6px}
+.grid p{font-size:13.5px;color:var(--ink-2);margin:0}
+.steps{counter-reset:s;margin-top:10px;padding:0;list-style:none}
+.steps li{counter-increment:s;position:relative;padding-left:38px;margin-bottom:16px;font-size:14px;color:var(--ink-2)}
+.steps li::before{content:counter(s,decimal-leading-zero);position:absolute;left:0;top:1px;font:600 11px var(--mono);color:var(--ink-3);border:1px solid var(--rule-2);border-radius:5px;padding:2px 6px}
+.steps code{font:12.5px var(--mono);background:#F2F0EC;border-radius:4px;padding:1px 5px}
+footer{max-width:1080px;margin:0 auto;padding:26px 28px 60px;font-size:13px;color:var(--ink-3);display:flex;gap:18px;flex-wrap:wrap}
+.note{font-size:12.5px;color:var(--ink-3);margin-top:14px;max-width:80ch}
+@media (max-width:720px){.pair{grid-template-columns:1fr}.cover h1{font-size:34px}}
+</style>
+</head>
+<body>
+
+<section class="cover">
+  <div class="eyebrow">ui-report</div>
+  <h1>What changed on screen, and what changed in the steps.</h1>
+  <p class="tagline">Point it at two versions of a web application. It opens every screen in both,
+  measures them element by element, and writes a report for QA and customers — an interactive
+  HTML page and a PDF printed from it. No model runs inside it.</p>
+  <div class="install"><span class="p">$</span> curl -fsSL https://raw.githubusercontent.com/kerimspahic/ui-report/main/bin/install | bash</div>
+</section>
+
+<hr class="hr">
+
+<section>
+  <div class="demo">
+    <div class="demo-head">
+      <h2>Checkout · Payment step</h2>
+      <div class="chips"><span class="pill">4 changes</span><span class="pill">3.8% of the shared area differs</span></div>
+    </div>
+    <p class="sub">Desktop · 1440 × 900</p>
+
+    <div class="tabs">
+      <button class="tab on" data-view="side">Side by side</button>
+      <button class="tab" data-view="slide">Slide</button>
+    </div>
+
+    <div class="stage">
+      <div class="view side">
+        <div class="pair">
+          <div class="pane">
+            <div class="cap">Before — main</div>
+            <div class="app v1" id="v1"></div>
+          </div>
+          <div class="pane">
+            <div class="cap">After — this branch</div>
+            <div class="app v2" id="v2"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="view slide hidden">
+        <div class="onion" id="onion">
+          <div class="base app v2" id="v2b"></div>
+          <div class="layer top"><div class="app v1" id="v1b"></div></div>
+          <input type="range" min="0" max="100" value="50" aria-label="Slide between the two versions">
+        </div>
+        <p class="hint">Left of the handle: <b>Before</b>. Right: <b>After</b>. Drag across the image.</p>
+      </div>
+    </div>
+
+    <table class="t">
+      <thead><tr><th>Change</th><th>Element</th><th>Before → After</th></tr></thead>
+      <tbody>
+        <tr><td class="kind moved">Moved</td><td>“Pay now” button</td>
+            <td class="mono">y 214 <span class="ar">→</span> 232 &nbsp;·&nbsp; 18px down</td></tr>
+        <tr><td class="kind resized restyled">Resized</td><td>“Pay now” button</td>
+            <td class="mono">104 × 33 <span class="ar">→</span> 122 × 39</td></tr>
+        <tr><td class="kind restyled">Restyled</td><td>“Pay now” button</td>
+            <td><span class="was"><span class="sw" style="background:#2563EB"></span>#2563EB</span><span class="ar">→</span><span class="now"><span class="sw" style="background:#059669"></span>#059669</span></td></tr>
+        <tr><td class="kind added">Appeared</td><td>“Reference” field</td>
+            <td class="mono">not present <span class="ar">→</span> at 16, 168</td></tr>
+      </tbody>
+    </table>
+
+    <p class="note">An illustration of the report's output, not a capture of a real product.
+    A real run photographs your own screens and fills this table from what it measured on them.</p>
+  </div>
+</section>
+
+<hr class="hr">
+
+<section>
+  <div class="eyebrow">What it looks for</div>
+  <div class="grid">
+    <div><h3>Position and size</h3><p>Appeared, disappeared, moved — from where to where and by how far — and resized, drawn on the picture as an outline of the old position with an arrow to the new one.</p></div>
+    <div><h3>Style and wording</h3><p>Colour, size, spacing, borders, corners, shadows, and the exact text before and after. Raw values with swatches, and no opinion attached.</p></div>
+    <div><h3>Controls and steps</h3><p>Became unavailable, became required, changed where it goes, gained or lost choices. A recorded path is replayed on both sides, so A → B becoming A → C → B is found mechanically.</p></div>
+    <div><h3>Readability and reach</h3><p>The contrast of every piece of text, anything that dropped below the readable minimum, text that no longer fits, and how much of a scrolling card a person meets before scrolling.</p></div>
+  </div>
+</section>
+
+<hr class="hr">
+
+<section>
+  <div class="eyebrow">How it works</div>
+  <ol class="steps">
+    <li>Keep the version you are reviewing running, as you already do. That address is the <b>after</b>.</li>
+    <li><code>uireport init</code> writes a config, detects a preset where it can, and picks your trunk branch as the <b>before</b>.</li>
+    <li><code>uireport crawl --write</code> follows links from <code>/</code> and adds the screens it finds.</li>
+    <li><code>uireport run --open</code> checks the older ref out as a throwaway worktree, serves it on a free port <b>against the same database</b>, compares both, and writes the report. Your branch and your running app are never touched.</li>
+  </ol>
+  <p class="note">Or ask Claude Code — the installer links a skill, so “compare this branch against main and give me a change report” is enough.</p>
+</section>
+
+<footer>
+  <a href="https://github.com/kerimspahic/ui-report">Repository</a>
+  <a href="https://github.com/kerimspahic/ui-report#readme">Documentation</a>
+  <span>MIT</span>
+</footer>
+
+<script>
+// One mock screen, rendered twice; the only difference between the two versions
+// is the class on the wrapper, which is the point being demonstrated.
+var SCREEN = [
+  '<div class="bar"><span class="dot"></span><span class="brand">Northwind</span><span class="muted" style="margin-left:auto">Step 3 of 4</span></div>',
+  '<h3>Payment</h3><p class="muted">Card ending 4242</p>',
+  '<div class="field"><div class="lbl">Card</div><div class="box">•••• •••• •••• 4242</div></div>',
+  '<div class="field ref"><div class="lbl">Reference</div><div class="box">INV-20418</div></div>',
+  '<div class="total"><span class="muted">Total due</span><b>$1,284.00</b></div>',
+  '<div class="btn">Pay now</div>'
+].join('');
+
+document.querySelectorAll('.app').forEach(function (el) {
+  el.innerHTML = SCREEN;
+  // The reference field is what "appeared" in the new version.
+  if (el.classList.contains('v1')) el.querySelector('.ref').remove();
+});
+
+// Draw the markers over the two side-by-side panes once their boxes are known.
+function mark(app, spec) {
+  var host = app.getBoundingClientRect();
+  spec.forEach(function (m) {
+    var t = app.querySelector(m.sel);
+    if (!t) return;
+    var r = t.getBoundingClientRect();
+    var d = document.createElement('div');
+    d.className = 'mk ' + m.cls;
+    d.style.left = (r.left - host.left - 3) + 'px';
+    d.style.top = (r.top - host.top - 3) + 'px';
+    d.style.width = (r.width + 6) + 'px';
+    d.style.height = (r.height + 6) + 'px';
+    if (m.tag) d.innerHTML = '<span class="tag">' + m.tag + '</span>';
+    app.appendChild(d);
+  });
+}
+function draw() {
+  document.querySelectorAll('.mk').forEach(function (n) { n.remove(); });
+  var v1 = document.getElementById('v1'), v2 = document.getElementById('v2');
+  if (!v1) return;
+  mark(v1, [{ sel: '.btn', cls: 'ghost', tag: 'was here' }]);
+  mark(v2, [
+    { sel: '.btn', cls: 'moved', tag: 'moved · restyled' },
+    { sel: '.ref', cls: 'added', tag: 'appeared' }
+  ]);
+}
+draw();
+addEventListener('resize', draw);
+
+// Tabs.
+document.querySelectorAll('.tab').forEach(function (tab) {
+  tab.addEventListener('click', function () {
+    document.querySelectorAll('.tab').forEach(function (t) { t.classList.toggle('on', t === tab); });
+    document.querySelectorAll('.view').forEach(function (v) {
+      v.classList.toggle('hidden', !v.classList.contains(tab.dataset.view));
+    });
+    draw();
+  });
+});
+
+// The wipe.
+var onion = document.getElementById('onion');
+var slider = onion.querySelector('input');
+function set(v) { onion.style.setProperty('--pos', v + '%'); }
+slider.addEventListener('input', function () { set(slider.value); });
+onion.addEventListener('mousemove', function (e) {
+  if (e.buttons !== 1) return;
+  var r = onion.getBoundingClientRect();
+  var v = Math.max(0, Math.min(100, ((e.clientX - r.left) / r.width) * 100));
+  slider.value = v; set(v);
+});
+</script>
+</body>
+</html>
