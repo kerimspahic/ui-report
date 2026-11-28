@@ -1,6 +1,6 @@
 ---
 name: ui-report
-description: Produce a visual and behavioural change report — a shareable HTML page and PDF showing what changed on screen (moved, resized, restyled, appeared, disappeared, no longer fits) and what changed in the steps (A→B became A→C→B) between two versions of a web application. Use whenever the user asks to compare versions visually, wants before/after screenshots of a UI change, asks for a change report or PDF for QA or a customer, mentions "visual diff", "before and after", "what changed on screen", "show the redesign", or wants to check a redesign for regressions. Also use to set up, extend, or debug that tool's configuration.
+description: Produce a visual and behavioural change report — a self-contained HTML page showing what changed on screen (moved, resized, restyled, appeared, disappeared, no longer fits) and what changed in the steps (A→B became A→C→B) between two versions of a web application. Use whenever the user asks to compare versions visually, wants before/after screenshots of a UI change, asks for a change report for QA or a customer, mentions "visual diff", "before and after", "what changed on screen", "show the redesign", or wants to check a redesign for regressions. Also use to set up, extend, or debug that tool's configuration.
 ---
 
 # Visual and behavioural change reports
@@ -28,10 +28,21 @@ layout, wording, controls, steps, readability.
 ```bash
 node ~/.ui-report/uireport init           # first time in a project
 node ~/.ui-report/uireport run            # everything in the config
-node ~/.ui-report/uireport run --screens /a,/b --no-pdf
+node ~/.ui-report/uireport run --screens /a,/b
 node ~/.ui-report/uireport crawl          # discover screens, print them
 node ~/.ui-report/uireport render         # rebuild the report, no re-capture
+node ~/.ui-report/uireport run --changed                 # skip screens that look identical
+node ~/.ui-report/uireport run --before last --changed   # what the latest edit changed; no second server
+node ~/.ui-report/uireport runs           # page listing every run
 ```
+
+When the user is iterating ("what did that change do?", "check it again"),
+prefer `--before last --changed`: it compares against the previous run's
+pictures and only captures screens that differ, so it takes seconds. Use a full
+run against the trunk branch for the report someone else will read.
+
+Width problems are in `run.json` under `widths` (both sides, per width) and in
+the report's "Narrow screens" section. `--no-widths` skips that pass.
 
 Call it by absolute path — the `uireport` alias only exists in the user's
 interactive shell. If `~/.ui-report/uireport` does not exist, the tool is not
@@ -81,8 +92,9 @@ Then tell the user what changed and hand them the report path.
 
 `counts` names each kind of finding: `fit` is text that no longer fits its
 space, `barriers` accessibility rules that fail more often than before, `lists`
-a change in how many repeated rows there are, `reach` how much of a scrolling
-card a person meets before scrolling.
+a change in how many repeated rows there are, `resorted` tables that list the
+same rows in another order, `reach` how much of a scrolling card a person meets
+before scrolling.
 
 ## When the numbers look wrong
 

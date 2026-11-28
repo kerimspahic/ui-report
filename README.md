@@ -1,8 +1,8 @@
 # ui-report
 
 Compares two versions of a web application and writes a report of
-**what changed on screen** and **what changed in the steps** — as an interactive
-HTML page and a PDF printed from that same page.
+**what changed on screen** and **what changed in the steps** — as one
+self-contained, interactive HTML page.
 
 It carries its own Playwright and axe-core, so it never depends on — or
 disturbs — whatever the application under test has installed. Browser binaries
@@ -16,6 +16,15 @@ no function names, no branches and no commits — only what a person using the
 application could see for themselves.
 
 **[See what the report looks like →](https://kerimspahic.github.io/ui-report/)**
+That page is a real report, made by comparing two versions of a small made-up
+inventory app.
+
+![The top of a report: the verdict, the impact bar and the counts](docs/screenshots/report-overview.png)
+
+| | |
+| --- | --- |
+| ![One screen: plain sentences, then the two versions side by side](docs/screenshots/report-screen.png) | ![The header and pager changed on all five screens, described once under Shared changes](docs/screenshots/report-shared-changes.png) |
+| ![The zoomed view, with before, after and the difference on one canvas](docs/screenshots/report-zoom.png) | ![The same report at phone width](docs/screenshots/report-mobile.png) |
 
 ---
 
@@ -143,8 +152,27 @@ Add `tmp/ui-report/` and `.uireport-baseline/` to the project's `.gitignore`.
 uireport record "Pay a bill"   # click a path once; it is saved and replayed
 uireport render                # rebuild the report from the last run, no capture
 uireport approve               # make this version the baseline for later runs
+uireport runs --open           # every run so far, on one page
 uireport                       # every command and flag
 ```
+
+### While you work
+
+A full run boots the other version and photographs every screen three times.
+While you are changing things, two flags make it a matter of seconds:
+
+```bash
+uireport run --changed                 # only the screens that differ from main
+uireport run --before last --changed   # only what your latest edit changed
+```
+
+- **`--changed`** looks at every screen in both versions first — words, boxes
+  and styles, hashed — and only captures and compares the ones whose hash
+  differs. Screens it skips are listed as identical. It errs towards "changed":
+  a false alarm costs one full capture, never a missed change.
+- **`--before last`** compares against your previous run instead of a branch:
+  the "before" pictures are the ones already on disk, so nothing is checked out
+  or started. Each screen is compared with the last time it was captured.
 
 ### If the first run goes wrong
 
@@ -166,7 +194,7 @@ configure per repository — ask in plain language:
 
 > compare this branch against main and give me a change report
 
-> what changed on screen since main? skip the PDF
+> what changed on screen since main? just the settings screens
 
 > add the checkout dialog to the report, both desktop and mobile
 
@@ -195,7 +223,7 @@ script, can call it directly — the `uireport` alias exists only in an
 interactive shell:
 
 ```bash
-node ~/.ui-report/uireport run --no-pdf
+node ~/.ui-report/uireport run
 ```
 
 ---
@@ -211,6 +239,7 @@ node ~/.ui-report/uireport run --no-pdf
 | `ref` | A git ref — a branch, a tag, a commit. The default, and the one to use. |
 | `url` | Anything already served, on this machine or elsewhere. |
 | `baseline` | The last approved run, stored in `.uireport-baseline/`. |
+| `last` | Your previous run's pictures. No second server. Also `--before last`. |
 
 ### How a ref is served
 
@@ -264,7 +293,19 @@ and a fixed clock, then measured element by element.
 - **Resized** — was 320 × 88, now 320 × 140.
 - **Restyled** — text colour, size, spacing, borders, corners, shadows, layout.
   Raw before-and-after values with colour swatches, and no opinion attached.
-- **Wording** — the exact text before and after.
+  A colour written as `oklch()` on one side and `rgb()` on the other is
+  compared as the colour on screen, so a stylesheet rewrite alone is not a
+  change.
+- **Wording** — the exact text before and after. A button that is gone with a
+  button of the same kind new in about the same place, sharing a word —
+  "Save" and "Save changes" — is one button renamed, not one removed and one
+  added.
+- **Tables** — rows are paired by what they hold, not by where they sit. A
+  table sorted another way is one sentence, *"The table lists its rows in a
+  different order"*, rather than every cell reworded. A new or removed column
+  is reported once, by its heading, not cell by cell.
+- **Fit** — text that wraps onto more lines, no longer fits across, or now runs
+  into the text beside it, such as a long name spilling over the next cell.
 - **Controls** — became unavailable, became required, changed where it goes,
   gained or lost choices in a dropdown.
 - **Order** — the sequence controls are met in, which is also the tab order.
@@ -278,6 +319,14 @@ and a fixed clock, then measured element by element.
   difference image: pink for changed pixels, blue for area that exists in only
   one of the two. When one card is taller, that extra region is extra content,
   not a change, and it is never counted as one.
+- **Narrow widths** — each screen is narrowed step by step (`widths.list`,
+  1440px down to 320px by default) in both versions, watching for the page
+  scrolling sideways, a control running off the edge, two controls on top of
+  each other, and words cut off. Anything already true at full width is the
+  design and is left out; a width where the new version breaks and the old one
+  held is reported, with both versions pictured at that width. It is on by
+  default; `--no-widths` skips it for one run, `"widths": { "enabled": false }`
+  for good.
 
 ### Along a path
 
@@ -408,14 +457,32 @@ Three separate mechanisms, for three different problems:
 - **Repeating rows** — three or more siblings of the same shape are treated as
   one list. The report gives the count and compares a representative row's
   layout, not each row's contents. Without this, two copies holding different
-  records report every table row as an addition.
+  records report every table row as an addition. A block of labelled fields has
+  the same shape as a list, so a group whose words mostly survive between the
+  two versions is compared field by field instead.
 - **`redact`** — selectors painted out of the picture, plus patterns scrubbed
   from captured text before anything is written to disk.
 
+The comparison also leaves out, without being told to:
+
+- times of day and relative times ("5 minutes ago"), as text;
+- anything that moved only with its container, or only because something above
+  or beside it changed size — counted in one line, not listed;
+- elements with nothing to call them by: icons, empty wrappers;
+- the contents of something new or gone, which is reported once as a section.
+
+A pair of elements matched on structure alone has to sit where it should and
+share its wording; otherwise it is reported as one thing gone and another new,
+never as a reword. A screen where fewer than half of its named elements
+survive is marked **redesigned**, and its summary leaves out moves, sizes and
+styling, which would only describe the rebuild.
+
 > **Before sharing a report outside the team**, set `redact.selectors` to cover
-> customer names. The built-in patterns catch social security numbers, long
-> account numbers and email addresses, but no pattern finds a person's name
-> reliably. That one is a selector, and it has to be yours.
+> customer names. The built-in pattern catches email addresses. Anything shaped
+> like an account number or a national identifier is particular to your
+> application, so it goes in `redact.patterns` — the list replaces the built-in
+> one, so keep the email entry. No pattern finds a person's name reliably; that
+> one is a selector, and it has to be yours.
 
 ### When the two sides hold different records
 
@@ -438,19 +505,55 @@ as twenty added elements.
 ```
 tmp/ui-report/<timestamp>/
   report.html     one self-contained page, images inlined
-  report.pdf      printed from that same page
   run.json        every measurement, for scripting
-  shots/          before, after, and the difference images
+  shots/          before, after, and the difference images (PNG, plus the
+                  compressed copies the report embeds)
   flows/          a screenshot of every step of every path
-tmp/ui-report/latest -> the newest run
+  verdict.json    the one-line verdict and counts, for the page of all runs
+tmp/ui-report/index.html -> every run, newest first, with its verdict
+tmp/ui-report/latest     -> the newest run
 ```
 
 That lives inside the project being reported on, so `tmp/ui-report/` and
 `.uireport-baseline/` belong in its `.gitignore`.
 
-The HTML has three views per screen — side by side, a slider that wipes between
-the two, and the difference image — plus markers that can be switched off. The
-PDF is a print of the same document, so the two can never disagree.
+There is no PDF any more. Earlier versions printed one from the same page; it
+is gone, along with `--no-pdf` and `output.pdf`. The HTML page is the report.
+
+The page opens on a verdict — one sentence and a bar that sorts every screen
+by impact: **Broken** (no longer opens), **Needs attention** (something left
+the screen, got harder to read, or gained an accessibility problem), **Works
+differently** (controls, forms, keyboard order or fit changed), **Looks
+different** (appearance, wording, layout only) and **Identical**. Below it, a
+row of counts, then one card per changed screen, worst first, each with a
+picture opened on the part that changed. After the screens come **Narrow
+screens** (the widths where the new version breaks), **Worth a human look** (the
+findings a picture cannot settle, as a checklist) and **How this was compared**.
+
+Each screen opens with a few plain sentences: what broke, what left, what
+changes how it behaves, and only then how it looks. A screen captured at several
+sizes is one section with a switch between them; a finding true at only one
+size says so. A change found on several screens — usually one component, such
+as a pager, changed once — is described once under **Shared changes** and left
+out of each screen. The pictures have three views — side by side, a slider that
+wipes between the two, and the difference image — with markers only on what the
+sentences mention. Where the changes sit together on a long screen, the side by
+side opens on that band, with a button for the whole screen. Every measurement
+sits below in a collapsed section.
+
+**Click any picture to zoom.** The zoomed view opens on the spot you clicked
+and holds before, after and the difference on one canvas: <kbd>1</kbd>
+<kbd>2</kbd> <kbd>3</kbd> switch between them, <kbd>space</kbd> flips before
+and after at the same zoom and position, scrolling pans, pinch or
+<kbd>ctrl</kbd>+scroll zooms, <kbd>0</kbd> fits, <kbd>Esc</kbd> closes.
+<kbd>c</kbd> (or **Copy image**) copies exactly what is on screen — before and
+after side by side, labelled, with the markers — ready to paste into a message,
+a pull request or a ticket.
+
+Screenshots are embedded once each, as WebP (JPEG for pages taller than WebP
+allows), and drawn only as they scroll into view — a report is roughly a
+quarter of the size it would be with PNGs, and opens at once however long it
+is.
 
 `run.json` holds the whole comparison as data. A wrapper that wants captions in
 prose can hand the summary to a model; the tool itself never does.
