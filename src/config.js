@@ -111,6 +111,11 @@ const DEFAULTS = {
   // Costs one extra pass over the new build.
   noise: { learn: true },
 
+  // Each screen is narrowed through these widths in both versions, and any
+  // width where the new one starts to break — sideways scrolling, a control
+  // off the edge, controls on top of each other — is reported.
+  widths: { enabled: true, list: [1440, 1280, 1024, 900, 768, 640, 480, 390, 320] },
+
   // Uses axe-core if the project has it installed; silently does nothing if not.
   a11y: { enabled: true },
 

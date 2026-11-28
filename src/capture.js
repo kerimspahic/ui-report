@@ -4,6 +4,7 @@ const { mkdirp, slugify, step, info, warn, sleep } = require('./util');
 const { newContext, preparePage, signIn } = require('./browser');
 const { probe } = require('./probe');
 const { audit } = require('./a11y');
+const { fingerprint } = require('./fingerprint');
 
 const MAX_AUTO_HEIGHT = 6000;
 
@@ -315,6 +316,26 @@ function shotsFor(cfg, screens) {
   return shots;
 }
 
+// Open a shot's screen and bring it to the state it is photographed in. Every
+// pass that looks at a screen goes through here, so a fingerprint taken in the
+// quick pass and one taken during capture describe the same moment.
+async function openShot(page, s, baseUrl) {
+  await page.setViewportSize({ width: s.viewport.width, height: s.viewport.height });
+  const res = await page.goto(new URL(s.screenPath, baseUrl).toString(), { waitUntil: 'domcontentloaded', timeout: 45000 });
+  const status = res ? res.status() : 0;
+  // A screen that errors has not changed, it has broken. Comparing an
+  // error page against a real one reports every element as removed and
+  // buries the one fact that matters.
+  if (status >= 400) throw new Error(`the server answered ${status}`);
+  await preparePage(page);
+  for (const st of s.steps) await runStep(page, st, baseUrl);
+  await settle(page, s.waitFor);
+  // Focus is a state worth photographing, so a shot that asked for it
+  // must not have it blurred away again.
+  await preparePage(page, { blur: !s.steps.some((st) => st.focus !== undefined) });
+  return status;
+}
+
 async function captureTarget({ browser, cfg, baseUrl, target, shots, outDir }) {
   const dir = mkdirp(path.join(outDir, 'shots', target));
   const storage = await signIn(browser, cfg, baseUrl);
@@ -334,19 +355,10 @@ async function captureTarget({ browser, cfg, baseUrl, target, shots, outDir }) {
       const page = await ctx.newPage();
       const rec = { id: s.id, screen: s.screen, state: s.state, viewport: vpName, file, ok: false };
       try {
-        await page.setViewportSize({ width: vp.width, height: vp.height });
-        const res = await page.goto(new URL(s.screenPath, baseUrl).toString(), { waitUntil: 'domcontentloaded', timeout: 45000 });
-        rec.status = res ? res.status() : 0;
-        // A screen that errors has not changed, it has broken. Comparing an
-        // error page against a real one reports every element as removed and
-        // buries the one fact that matters.
-        if (rec.status >= 400) throw new Error(`the server answered ${rec.status}`);
-        await preparePage(page);
-        for (const st of s.steps) await runStep(page, st, baseUrl);
-        await settle(page, s.waitFor);
-        // Focus is a state worth photographing, so a shot that asked for it
-        // must not have it blurred away again.
-        await preparePage(page, { blur: !s.steps.some((st) => st.focus !== undefined) });
+        rec.status = await openShot(page, s, baseUrl);
+        // Before anything submits a form or opens a dialog, so a later quick
+        // pass can tell whether this screen changed without capturing it.
+        rec.fp = await fingerprint(page, cfg, s.clip);
         rec.forms = cfg.probe.forms ? await probeForms(page) : [];
         // Skipped on the repeat pass: it compares a build against itself, and
         // axe would find the same violations both times.
@@ -397,4 +409,4 @@ async function captureTarget({ browser, cfg, baseUrl, target, shots, outDir }) {
   return results;
 }
 
-module.exports = { captureTarget, shotsFor, runStep, settle, probeForms, scrub, expandForCapture };
+module.exports = { captureTarget, shotsFor, openShot, maskRegions, runStep, settle, probeForms, scrub, expandForCapture };

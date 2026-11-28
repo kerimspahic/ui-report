@@ -17,6 +17,9 @@ const Worktree = require('./worktree');
 const Baseline = require('./baseline');
 const Report = require('./report');
 const { encodeAll } = require('./encode');
+const { fingerprintTarget } = require('./fingerprint');
+const { sweepTarget, compareWidths } = require('./widths');
+const History = require('./history');
 
 const VERSION = '1.0.0';
 
@@ -42,6 +45,7 @@ function overridesFrom(flags) {
   if (flags.before) {
     const b = String(flags.before);
     if (b === 'baseline') o.before = { source: 'baseline' };
+    else if (b === 'last') o.before = { source: 'last' };
     else if (b.startsWith('url:')) o.before = { source: 'url', url: b.slice(4) };
     else if (b.startsWith('ref:')) o.before = { source: 'ref', ref: b.slice(4) };
     else if (/^https?:/.test(b)) o.before = { source: 'url', url: b };
@@ -184,8 +188,17 @@ async function cmdRun(args) {
   process.on('SIGTERM', onSignal);
 
   const usingBaseline = cfg.before.source === 'baseline';
+  const usingLast = cfg.before.source === 'last';
+  // Either way the other side is pictures already taken, not a second server.
+  const stored = usingBaseline || usingLast;
   let before;
-  if (usingBaseline) {
+  if (usingLast) {
+    if (!History.runDirs(cfg, { exclude: outDir }).length) die('there is no earlier run to compare against — run once without `--before last` first');
+    // The captures themselves are picked once the screens are known.
+    // Same database, but records may have changed since, so the report keeps
+    // its note about list lengths.
+    before = { label: 'Last run', how: '', sameData: null, cleanup: [] };
+  } else if (usingBaseline) {
     const bl = Baseline.load(cfg);
     before = { url: bl.url, label: cfg.before.label || bl.label || 'Approved', how: `The version approved on ${new Date(bl.approvedAt).toLocaleDateString()}.`, baseline: bl, cleanup: [] };
   } else if (cfg.before.source === 'ref') {
@@ -232,15 +245,42 @@ async function cmdRun(args) {
     }
     if (!screens.length) die('no screens to compare — add some to the config or enable crawling');
 
-    const shots = shotsFor(cfg, screens);
+    let shots = shotsFor(cfg, screens);
     const noteById = new Map(shots.map((s) => [s.id, s.note]));
+
+    let last = null;
+    if (usingLast) {
+      last = History.lastCaptures(cfg, shots.map((s) => s.id), { exclude: outDir });
+      before.url = last.url;
+      before.how = `This project's previous run, from ${new Date(last.when).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })} — each screen as it was the last time it was captured.`;
+      before.label = `Last run, ${new Date(last.when).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`;
+      const have = new Set(last.captures.map((c) => c.id));
+      const missing = shots.filter((s) => !have.has(s.id)).length;
+      if (missing) warn(`${missing} screen states were never captured before, so they show as new`);
+    }
+    const storedCaps = usingLast ? last.captures : (usingBaseline ? before.baseline.captures : null);
+
+    // --- the quick look: skip what did not change
+    const fingerprints = { after: {}, before: {} };
+    let skipped = [];
+    if (args.flags.changed) {
+      fingerprints.after = await fingerprintTarget({ browser, cfg, baseUrl: cfg.after.url, shots, label: 'new version' });
+      fingerprints.before = stored
+        ? (usingLast ? last.fingerprints : Object.fromEntries(storedCaps.map((c) => [c.id, c.fp])))
+        : await fingerprintTarget({ browser, cfg, baseUrl: before.url, shots, label: 'old version' });
+      const same = (s) => !!fingerprints.after[s.id] && fingerprints.after[s.id] === fingerprints.before[s.id];
+      skipped = shots.filter(same);
+      shots = shots.filter((s) => !same(s));
+      ok(`${skipped.length} of ${skipped.length + shots.length} screen states look exactly the same and are skipped`);
+    }
     step(`${shots.length} screen states to capture on each side`);
 
     // --- capture
-    const afterCaps = await captureTarget({ browser, cfg, baseUrl: cfg.after.url, target: 'after', shots, outDir });
-    const beforeCaps = usingBaseline
-      ? before.baseline.captures
-      : await captureTarget({ browser, cfg, baseUrl: before.url, target: 'before', shots, outDir });
+    const afterCaps = shots.length ? await captureTarget({ browser, cfg, baseUrl: cfg.after.url, target: 'after', shots, outDir }) : [];
+    const beforeCaps = stored
+      ? storedCaps.filter((c) => shots.some((s) => s.id === c.id))
+      : (shots.length ? await captureTarget({ browser, cfg, baseUrl: before.url, target: 'before', shots, outDir }) : []);
+    for (const c of afterCaps) if (c.fp) fingerprints.after[c.id] = c.fp;
 
     // One more pass over the new build, whose code has not changed between the
     // two. It pays for two things at once: whatever differs between these two
@@ -248,7 +288,7 @@ async function cmdRun(args) {
     // and a finding that fails to show up against the second capture did not
     // reproduce and does not belong in the report.
     const learning = cfg.noise.learn !== false && !usingBaseline && !args.flags['no-learn'];
-    const againCaps = learning
+    const againCaps = learning && shots.length
       ? await captureTarget({ browser, cfg, baseUrl: cfg.after.url, target: 'again', shots, outDir })
       : [];
 
@@ -308,13 +348,28 @@ async function cmdRun(args) {
 
     // --- flows
     let flows = [];
-    if (cfg.flows.length && !args.flags['no-flows'] && !usingBaseline) {
+    if (cfg.flows.length && !args.flags['no-flows'] && !stored) {
       const aRuns = await replayAll(browser, cfg, cfg.after.url, 'after', outDir);
       const bRuns = await replayAll(browser, cfg, before.url, 'before', outDir);
       const bByName = new Map(bRuns.map((r) => [r.name, r]));
       flows = aRuns.map((r) => diffFlow(bByName.get(r.name) || { name: r.name, steps: [] }, r));
-    } else if (cfg.flows.length && usingBaseline) {
-      warn('paths are not compared against a stored baseline — they need both builds running');
+    } else if (cfg.flows.length && stored) {
+      warn('paths are not compared against stored pictures — they need both builds running');
+    }
+
+    // --- narrower and narrower
+    let widths = null;
+    if (cfg.widths.enabled !== false && !args.flags['no-widths'] && shots.length) {
+      const wA = await sweepTarget({ browser, cfg, baseUrl: cfg.after.url, shots, target: 'after', outDir });
+      let wB = null;
+      if (usingLast) wB = last.widths;
+      else if (!stored) {
+        // The old version is photographed wherever the new one broke, so the
+        // two can be shown side by side.
+        const shootAt = Object.fromEntries(Object.entries(wA).map(([id, r]) => [id, r.widths.filter((x) => x.problems.length).map((x) => x.w)]));
+        wB = await sweepTarget({ browser, cfg, baseUrl: before.url, shots, target: 'before', outDir, shootAt });
+      }
+      widths = { after: wA, before: wB };
     }
 
     // --- report
@@ -333,6 +388,9 @@ async function cmdRun(args) {
         : 'The two versions may not be reading the same records. Layout, wording, controls, steps and readability are compared regardless; the number of rows in a list is reported separately and should be read with that in mind.',
       before: { label: before.label, url: before.url, how: before.how },
       after: { label: cfg.after.label, url: cfg.after.url, how: 'The version being reviewed.' },
+      mode: [usingLast ? 'since last run' : '', args.flags.changed ? 'changed screens only' : ''].filter(Boolean).join(', ') || null,
+      skipped: skipped.map((s) => ({ screen: s.screen, state: s.state, viewport: s.viewport.name })),
+      widths: widths && widths.before ? compareWidths(widths.before, widths.after) : null,
       shots: rows,
       flows,
     };
@@ -352,6 +410,8 @@ async function cmdRun(args) {
       pixels: Object.fromEntries(rows.filter((r) => r.diff.pixels).map((r) => [r.diff.id, r.diff.pixels])),
       flowRuns: flows.map((f) => ({ name: f.name, description: f.description, beforeSteps: f.beforeSteps, afterSteps: f.afterSteps, beforeFailed: f.beforeFailed, afterFailed: f.afterFailed })),
       learned,
+      fingerprints,
+      widths,
       summary: rows.map((r) => ({ id: r.diff.id, screen: r.diff.screen, state: r.diff.state, viewport: r.diff.viewport, counts: r.diff.counts, total: r.diff.total, pixels: r.diff.pixels ? r.diff.pixels.percent : null })),
       flows: flows.map((f) => ({ name: f.name, changed: f.changed, headline: f.headline })),
     });
@@ -359,10 +419,11 @@ async function cmdRun(args) {
     const latest = path.resolve(cfg.__root, cfg.output.dir, 'latest');
     fs.rmSync(latest, { recursive: true, force: true });
     try { fs.symlinkSync(outDir, latest, 'dir'); } catch (e) { /* windows / no perms */ }
+    History.writeIndex(cfg);
 
     const changed = rows.filter((r) => r.diff.total > 0 || r.diff.headline).length;
     const unwalked = flows.filter((f) => f.inconclusive).length;
-    ok(`${changed} of ${rows.length} screens changed`
+    ok(`${changed} of ${rows.length + skipped.length} screens changed`
       + (flows.length ? `, ${flows.filter((f) => f.changed).length} of ${flows.length} paths changed` : '')
       + (unwalked ? `, ${unwalked} not compared` : ''));
     // Silence about a path that never ran is how a broken selector gets read
@@ -410,8 +471,19 @@ async function cmdRender(args) {
   try { await encodeAll(browser, Report.imageFiles(model)); }
   finally { await browser.close().catch(() => {}); }
   const htmlFile = Report.write(model, cfg, dir);
+  History.writeIndex(cfg);
   ok(`report rebuilt at ${htmlFile}`);
   process.stdout.write(`${htmlFile}\n`);
+}
+
+// ------------------------------------------------------------------- runs
+
+function cmdRuns(args) {
+  const cfg = Config.require();
+  const file = History.writeIndex(cfg);
+  if (!file) die('no runs yet — `uireport run` makes the first');
+  process.stdout.write(`${file}\n`);
+  if (args.flags.open) execFile('open', [file], () => {});
 }
 
 // ---------------------------------------------------------------- approve
@@ -434,6 +506,7 @@ uireport ${VERSION} — visual and behavioural change reports
   uireport run [options]              capture both versions, compare, write the report
   uireport render [--run <dir>]       rebuild the report from a finished run
   uireport approve [--run <dir>]      make the last run's new version the baseline
+  uireport runs [--open]              list every run on one page
   uireport version                    print the version
 
 Options for init
@@ -443,7 +516,10 @@ Options for init
   --force             overwrite an existing config
 
 Options for run
-  --before <what>     <git ref> | url:<http://…> | baseline
+  --before <what>     <git ref> | url:<http://…> | baseline | last
+                      last: your previous run's pictures — no second server
+  --changed           look at every screen quickly first; compare only the ones that differ
+  --no-widths         skip narrowing each screen to find where it breaks
   --after <url>       the version being reviewed        (default: config)
   --screens a,b       only these paths
   --viewports a,b     only these viewport names
@@ -467,6 +543,7 @@ async function main() {
       case 'run': return await cmdRun(args);
       case 'render': return await cmdRender(args);
       case 'approve': return cmdApprove(args);
+      case 'runs': return cmdRuns(args);
       case 'version': case '--version': return process.stdout.write(`${VERSION}\n`);
       default: return usage();
     }
