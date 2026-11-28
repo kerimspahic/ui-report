@@ -97,12 +97,10 @@ async function comparePair(page, beforeFile, afterFile, outFile, { tolerance = 1
         out.data[i] = flat; out.data[i + 1] = flat; out.data[i + 2] = flat; out.data[i + 3] = 255;
       }
     }
-    // The difference image is an indicator, not evidence — half size keeps the
-    // report shareable without losing what it is there to show.
-    const full = new OffscreenCanvas(w, h);
-    full.getContext('2d').putImageData(out, 0, 0);
-    const c = new OffscreenCanvas(Math.max(1, Math.round(w / 2)), Math.max(1, Math.round(h / 2)));
-    c.getContext('2d').drawImage(full, 0, 0, c.width, c.height);
+    // Full size, so the zoomed view can lay it exactly over either screenshot.
+    // The report embeds a compressed copy, not this PNG.
+    const c = new OffscreenCanvas(w, h);
+    c.getContext('2d').putImageData(out, 0, 0);
     const blob = await c.convertToBlob({ type: 'image/png' });
     const buf = await blob.arrayBuffer();
     let bin = '';

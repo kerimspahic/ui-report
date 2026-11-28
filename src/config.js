@@ -88,7 +88,7 @@ const DEFAULTS = {
   // counters). Masked before the pixel comparison so they cannot fake a change.
   volatile: [],
 
-  // Anything that must not leave the building inside a shared PDF.
+  // Anything that must not leave the building inside a shared report.
   redact: {
     enabled: true,
     selectors: [],
@@ -131,7 +131,6 @@ const DEFAULTS = {
 
   output: {
     dir: 'tmp/ui-report',
-    pdf: true,
     html: true,
     openWhenDone: false,
   },

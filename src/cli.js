@@ -16,7 +16,7 @@ const { comparePair } = require('./pixels');
 const Worktree = require('./worktree');
 const Baseline = require('./baseline');
 const Report = require('./report');
-const { printPdf } = require('./pdf');
+const { encodeAll } = require('./encode');
 
 const VERSION = '1.0.0';
 
@@ -39,7 +39,6 @@ function overridesFrom(flags) {
   if (flags.after) o.after = { url: flags.after };
   if (flags.title) o.title = flags.title;
   if (flags.out) o.output = { dir: flags.out };
-  if (flags['no-pdf']) o.output = { ...(o.output || {}), pdf: false };
   if (flags.before) {
     const b = String(flags.before);
     if (b === 'baseline') o.before = { source: 'baseline' };
@@ -212,7 +211,7 @@ async function cmdRun(args) {
   await U.waitForUp(cfg.after.url, { label: 'after build', path: (cfg.serve || {}).healthPath });
 
   browser = await launch(cfg.__root, { browser: cfg.browser });
-  let htmlFile = null; let pdfFile = null;
+  let htmlFile = null;
 
   try {
     // --- screens
@@ -338,6 +337,7 @@ async function cmdRun(args) {
       flows,
     };
 
+    await encodeAll(browser, Report.imageFiles(model));
     htmlFile = Report.write(model, cfg, outDir);
     ok(`report written to ${htmlFile}`);
 
@@ -356,10 +356,6 @@ async function cmdRun(args) {
       flows: flows.map((f) => ({ name: f.name, changed: f.changed, headline: f.headline })),
     });
 
-    if (cfg.output.pdf) {
-      pdfFile = await printPdf(browser, htmlFile, path.join(outDir, 'report.pdf'));
-    }
-
     const latest = path.resolve(cfg.__root, cfg.output.dir, 'latest');
     fs.rmSync(latest, { recursive: true, force: true });
     try { fs.symlinkSync(outDir, latest, 'dir'); } catch (e) { /* windows / no perms */ }
@@ -372,10 +368,10 @@ async function cmdRun(args) {
     // Silence about a path that never ran is how a broken selector gets read
     // as a passing result.
     for (const f of flows.filter((x) => x.inconclusive)) warn(`path "${f.name}" was not compared — ${f.headline}`);
-    process.stdout.write(`${pdfFile || htmlFile}\n`);
+    process.stdout.write(`${htmlFile}\n`);
 
     if (args.flags.open || cfg.output.openWhenDone) {
-      execFile('open', [pdfFile || htmlFile], () => {});
+      execFile('open', [htmlFile], () => {});
     }
   } finally {
     await cleanUp();
@@ -410,14 +406,11 @@ async function cmdRender(args) {
   ));
 
   const model = { ...run.model, shots: rows, flows };
+  const browser = await launch(cfg.__root, { browser: cfg.browser });
+  try { await encodeAll(browser, Report.imageFiles(model)); }
+  finally { await browser.close().catch(() => {}); }
   const htmlFile = Report.write(model, cfg, dir);
   ok(`report rebuilt at ${htmlFile}`);
-
-  if (cfg.output.pdf && !args.flags['no-pdf']) {
-    const browser = await launch(cfg.__root, { browser: cfg.browser });
-    try { await printPdf(browser, htmlFile, path.join(dir, 'report.pdf')); }
-    finally { await browser.close().catch(() => {}); }
-  }
   process.stdout.write(`${htmlFile}\n`);
 }
 
@@ -456,7 +449,6 @@ Options for run
   --viewports a,b     only these viewport names
   --no-flows          skip recorded paths
   --no-learn          skip the second look that filters restless elements
-  --no-pdf            HTML only
   --out <dir>         where the report goes
   --open              open it when finished
 
