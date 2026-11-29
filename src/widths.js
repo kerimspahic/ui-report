@@ -4,6 +4,7 @@ const { mkdirp, step, info, sleep } = require('./util');
 const { newContext, signIn } = require('./browser');
 
 const DEFAULT_WIDTHS = [1440, 1280, 1024, 900, 768, 640, 480, 390, 320];
+const AT_ONCE = 4;
 
 // What a screen does wrong at the current width, in terms a person would use:
 // the page scrolls sideways, a control runs off the edge, two controls sit on
@@ -89,9 +90,13 @@ async function sweepTarget({ browser, cfg, baseUrl, shots, target, outDir, shoot
   const all = (cfg.widths && cfg.widths.list) || DEFAULT_WIDTHS;
   const patterns = ((cfg.redact && cfg.redact.enabled !== false && cfg.redact.patterns) || []).map((p) => new RegExp(p.re, 'gi'));
   const scrub = (s) => patterns.reduce((t, re) => t.replace(re, '•••'), s || '');
-  const results = {};
+  const done = new Map();
 
-  for (const s of list) {
+  // Most of a sweep is waiting for each new width to settle, so a few screens
+  // are narrowed at once. Results keep the screens' own order.
+  const next = list.entries();
+  const worker = async () => { for (const [, s] of next) done.set(s.id, await sweepOne(s)); };
+  const sweepOne = async (s) => {
     const widths = all.filter((w) => w < s.viewport.width);
     const ctx = await newContext(browser, cfg, s.viewport, storage);
     const page = await ctx.newPage();
@@ -119,11 +124,12 @@ async function sweepTarget({ browser, cfg, baseUrl, shots, target, outDir, shoot
       rec.error = e.message.split('\n')[0];
     }
     await ctx.close();
-    results[s.id] = rec;
     const bad = rec.widths.filter((x) => x.problems.length).map((x) => x.w);
     info(`${target}  ${s.screen} · ${s.state}${rec.ok ? (bad.length ? `  breaks at ${bad.join(', ')}` : '  holds at every width') : `  (${rec.error})`}`);
-  }
-  return results;
+    return rec;
+  };
+  await Promise.all(Array.from({ length: Math.min(AT_ONCE, list.length) }, worker));
+  return Object.fromEntries(list.map((s) => [s.id, done.get(s.id)]));
 }
 
 // Widths where the new version has a problem the old one did not, and the
