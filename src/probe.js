@@ -21,11 +21,37 @@ function inPage(opts) {
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const cut = (s, n) => (s.length > n ? s.slice(0, n) + '…' : s);
 
+  // A panel collapsed to nothing, or clipping its contents, keeps those
+  // contents laid out at full size: they measure as on screen and are not.
+  // Scrollers are left alone — what they hold is a scroll away, and a capture
+  // that expands them shows it.
+  const clipCache = new Map();
+  function clipOf(n) {
+    if (!clipCache.has(n)) {
+      const s = getComputedStyle(n);
+      const clips = (v) => v === 'hidden' || v === 'clip';
+      const r = n.getBoundingClientRect();
+      const collapsed = s.overflowX !== 'visible' || s.overflowY !== 'visible' ? (r.width < 1 || r.height < 1) : false;
+      clipCache.set(n, { x: clips(s.overflowX), y: clips(s.overflowY), collapsed, r });
+    }
+    return clipCache.get(n);
+  }
+  function clippedAway(el, rect) {
+    for (let n = el.parentElement; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+      const c = clipOf(n);
+      if (c.collapsed) return true;
+      if (c.x && (rect.right <= c.r.left || rect.left >= c.r.right)) return true;
+      if (c.y && (rect.bottom <= c.r.top || rect.top >= c.r.bottom)) return true;
+    }
+    return false;
+  }
+
   function visible(el, cs, rect) {
     if (!rect || rect.width < 1 || rect.height < 1) return false;
     if (cs.visibility === 'hidden' || cs.display === 'none') return false;
     if (parseFloat(cs.opacity) === 0) return false;
     if (el.closest('[hidden],[aria-hidden=true]')) return false;
+    if (clippedAway(el, rect)) return false;
     return true;
   }
 
