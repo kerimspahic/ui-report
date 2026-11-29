@@ -89,7 +89,10 @@ function pretty(prop, v) {
   return String(v);
 }
 
-const norm = (s) => (s || '').toLowerCase().replace(/[\s ]+/g, ' ').replace(/\d+/g, '#').trim();
+const exact = (s) => (s || '').toLowerCase().replace(/[\s ]+/g, ' ').trim();
+const norm = (s) => exact(s).replace(/\d+/g, '#');
+// Words only: a title that gained a sort arrow ("Name ↕") is the same title.
+const bare = (s) => norm(s).replace(/[^\p{L}\p{N}#]+/gu, ' ').trim();
 
 // A time of day or a relative time is data that changes by the minute. Two
 // captures taken a minute apart would otherwise report it as new wording.
@@ -227,28 +230,36 @@ function pairRows(before, after, rowsOfB, rowsOfA) {
     for (const e of list) {
       const r = rowsOf.get(e);
       if (!r || !named(e)) continue;
-      if (!m.has(r)) m.set(r, { row: r, words: [], y: e.box.y });
+      if (!m.has(r)) m.set(r, { row: r, words: [], exact: [], bare: [], y: e.box.y });
       const c = m.get(r);
       c.words.push(norm(ownName(e)));
+      c.exact.push(exact(ownName(e)));
+      c.bare.push(bare(ownName(e)));
       c.y = Math.min(c.y, e.box.y);
     }
-    for (const c of m.values()) { c.key = c.words.join('|'); c.set = new Set(c.words); }
+    for (const c of m.values()) { c.key = c.words.join('|'); c.exactKey = c.exact.join('|'); c.set = new Set(c.bare); }
     return [...m.values()];
   };
   const rb = content(before, rowsOfB); const ra = content(after, rowsOfA);
   const pair = new Map(); const taken = new Set();
-  // The same contents first, then the closest.
-  const byKey = new Map();
-  for (const r of ra) { if (!byKey.has(r.key)) byKey.set(r.key, []); byKey.get(r.key).push(r); }
-  for (const r of rb) {
-    const c = (byKey.get(r.key) || []).find((x) => !taken.has(x.row));
-    if (c) { pair.set(r.row, c.row); taken.add(c.row); }
+  // The same contents first, then the closest. Numbers count at first: pager
+  // links "2 3 4" that were "1 2 3" are the same pages, not pages renumbered.
+  // A row of nothing but numbers is identified by them, or not at all.
+  const wordy = (r) => /\p{L}/u.test(r.key);
+  for (const keyOf of [(r) => r.exactKey, (r) => (wordy(r) ? r.key : null)]) {
+    const byKey = new Map();
+    for (const r of ra) { if (!byKey.has(keyOf(r))) byKey.set(keyOf(r), []); byKey.get(keyOf(r)).push(r); }
+    for (const r of rb) {
+      if (pair.has(r.row) || keyOf(r) === null) continue;
+      const c = (byKey.get(keyOf(r)) || []).find((x) => !taken.has(x.row));
+      if (c) { pair.set(r.row, c.row); taken.add(c.row); }
+    }
   }
   const cand = [];
   for (const b of rb) {
-    if (pair.has(b.row)) continue;
+    if (pair.has(b.row) || !wordy(b)) continue;
     for (const a of ra) {
-      if (taken.has(a.row)) continue;
+      if (taken.has(a.row) || !wordy(a)) continue;
       let n = 0;
       for (const w of b.set) if (a.set.has(w)) n++;
       const score = n / Math.max(1, Math.min(b.set.size, a.set.size));
@@ -325,7 +336,9 @@ function matchElements(before, after, fits = () => true, inRow = () => false) {
     if (!best) return b.box;
     return { ...b.box, x: b.box.x + best.after.box.x - best.before.box.x, y: b.box.y + best.after.box.y - best.before.box.y };
   };
-  const plausible = (b, a) => iou(expected(b), a.box) >= 0.3 && related(b.text || b.name, a.text || a.name);
+  // A box named only by its placeholder is the same box with a new hint.
+  const said = (e) => (hintOnly(e) ? '' : e.text || e.name);
+  const plausible = (b, a) => iou(expected(b), a.box) >= 0.3 && related(said(b), said(a));
 
   const byIdentity = (fn) => {
     const gb = groups(before, usedB, fn); const ga = groups(after, usedA, fn);
@@ -362,11 +375,16 @@ function matchElements(before, after, fits = () => true, inRow = () => false) {
     }
   };
 
+  // Numbers as written first. With digits blurred, every number in a row is
+  // one name, and the nearest takes it: a price "reworded" into the stock
+  // level of a column added beside it.
+  byIdentity((e) => (named(e) ? `${e.role}|${exact(ownName(e))}` : null));
   byIdentity((e) => (e.name ? `${e.role}|${norm(e.name)}` : null));
   byIdentity((e) => (e.text ? `${e.role}|${norm(e.text)}` : null));
   // The same words in a different element: a column title that was a span in
   // a header cell and is now the header cell itself.
   byIdentity((e) => (named(e) ? `${e.kind}|${norm(ownName(e))}` : null));
+  byIdentity((e) => (named(e) && bare(ownName(e)) ? `${e.role}|${bare(ownName(e))}` : null));
   // A tag name that was text and is now a link to the tag: same words, same
   // record. Only where the rows they sit in are already known to match.
   byIdentity((e) => (named(e) && inRow(e) ? norm(ownName(e)) : null));
@@ -374,13 +392,14 @@ function matchElements(before, after, fits = () => true, inRow = () => false) {
   // built from now: a column title that was text and became a sort link.
   const once = (list, used) => {
     const n = new Map();
-    for (const e of list) if (!used.has(e) && named(e)) n.set(norm(ownName(e)), (n.get(norm(ownName(e))) || 0) + 1);
+    for (const e of list) if (!used.has(e) && named(e)) n.set(bare(ownName(e)), (n.get(bare(ownName(e))) || 0) + 1);
     return n;
   };
   const onceB = once(before, usedB); const onceA = once(after, usedA);
   byIdentity((e) => {
     if (!named(e)) return null;
-    const k = norm(ownName(e));
+    const k = bare(ownName(e));
+    if (!k) return null;
     return onceB.get(k) === 1 && onceA.get(k) === 1 ? `once|${k}` : null;
   });
 
@@ -503,6 +522,29 @@ const ownName = (el) => {
   // "·" and "›" are decoration; something is called by words or numbers.
   return STYLESHEET.test(n) || !/[\p{L}\p{N}]/u.test(n) ? '' : n;
 };
+
+// An unlabelled text box is named by its placeholder, which is a hint, not a name.
+const hintOnly = (e) => !!(e.control && e.control.placeholder && exact(e.name) === exact(e.control.placeholder));
+
+// A sortable column's title is a link inside the header cell.
+const isHead = (h) => h.role === 'columnheader' || /(^|\/)th:\d+(\/|$)/.test(h.path);
+
+// The column title over a cell: in the nearest header row above it, the title
+// closest across. A sortable title is a link only as wide as its words,
+// narrower than the column under it.
+function headOver(cell, side, reach = 160) {
+  const cx = cell.box.x + cell.box.w / 2;
+  const heads = side.filter((h) => isHead(h) && named(h) && h !== cell && h.box.y < cell.box.y
+    && Math.abs(h.box.x + h.box.w / 2 - cx) < reach);
+  if (!heads.length) return null;
+  const rowY = Math.max(...heads.map((h) => h.box.y));
+  let head = null; let best = Infinity;
+  for (const h of heads) {
+    const d = Math.abs(h.box.x + h.box.w / 2 - cx);
+    if (h.box.y > rowY - 20 && d < best) { best = d; head = h; }
+  }
+  return head;
+}
 
 function describe(el, label) {
   const raw = label || ownName(el) || `(${el.role})`;
@@ -722,12 +764,28 @@ function diffShot(beforeShot, afterShot, cfg, thresholds, noise) {
   const A = collapse(Aall, listA);
 
   const rows = pairRows(B, A, rowsOfB, rowsOfA);
+  // Which column a cell is in, by its title. A column added or dropped puts
+  // every cell after it somewhere else across, so position alone pairs a price
+  // with whatever column now sits where prices used to be.
+  const columnOf = (side, rowsOf) => {
+    const m = new Map();
+    for (const e of side) {
+      if (!rowsOf.has(e) || isHead(e)) continue;
+      const h = headOver(e, side);
+      if (h) m.set(e, bare(ownName(h)));
+    }
+    return { of: m, titles: new Set(m.values()) };
+  };
+  const colB = columnOf(Ball, rowsOfB); const colA = columnOf(Aall, rowsOfA);
   // Inside a table, a cell pairs only with a cell of the row holding the same
-  // record. Outside tables, anything goes.
+  // record, under the same column. A title found on one side only may be the
+  // same column renamed. Outside tables, anything goes.
   const fits = (b, a) => {
     const rb = rowsOfB.get(b); const ra = rowsOfA.get(a);
     if (!rb || !ra) return true;
-    return rows.pair.get(rb) === ra;
+    if (rows.pair.get(rb) !== ra) return false;
+    const cb = colB.of.get(b); const ca = colA.of.get(a);
+    return !cb || !ca || cb === ca || (!colA.titles.has(cb) && !colB.titles.has(ca));
   };
   const { pairs, added, removed } = matchElements(B, A, fits, (e) => rowsOfB.has(e) || rowsOfA.has(e));
   out.resorted = rows.resorted.size || 0;
@@ -735,8 +793,14 @@ function diffShot(beforeShot, afterShot, cfg, thresholds, noise) {
   const candidatesMoved = [];
   const resizedPairs = [];
   const restyledPairs = [];
+  // Words that became a link or a button: a column title made sortable. A
+  // header cell measured against the button inside it moved and shrank only
+  // on paper.
+  const madeClickable = [];
   for (const p of pairs) {
     const { before: b, after: a } = p;
+    const w = bare(ownName(b));
+    if (b.kind !== 'control' && a.kind === 'control' && w && w === bare(ownName(a))) { madeClickable.push(a); continue; }
     const d = describe(a, containerLabel(a, Aall));
 
     const dx = a.box.x - b.box.x;
@@ -755,7 +819,7 @@ function diffShot(beforeShot, afterShot, cfg, thresholds, noise) {
     // The first row of a list carries whatever record happens to be first, so
     // its wording is data. Its size and styling are still design.
     // Words that moved into or out of a child element read the same on screen.
-    const rehoused = !(b.text && a.text) && norm(b.name) === norm(a.name);
+    const rehoused = !(b.text && a.text) && bare(b.name) === bare(a.name);
     // "Options Source" → "Options source" under a style that shows both in
     // capitals reads the same on screen.
     const tt = (e) => (e.styles && e.styles.textTransform) || 'none';
@@ -765,6 +829,9 @@ function diffShot(beforeShot, afterShot, cfg, thresholds, noise) {
     }
 
     if (b.control && a.control) {
+      // The grey hint in an empty box is wording a person reads.
+      const hb = b.control.placeholder || ''; const ha = a.control.placeholder || '';
+      if (exact(hb) !== exact(ha)) out.textChanged.push({ ...d, from: hb || '—', to: ha || '—' });
       for (const k of ['disabled', 'required', 'readOnly', 'checked']) {
         // "Checked" exists only for things that can be ticked; an input turned
         // into a button goes from false to nothing, which is not a change.
@@ -1002,10 +1069,34 @@ function diffShot(beforeShot, afterShot, cfg, thresholds, noise) {
   // A wrapper rebuilt around things that were already there — a header row
   // that became a <thead>, a search box redrawn — is not new content.
   const pairedSide = new Set([...pairs.map((p) => p.after), ...pairs.map((p) => p.before)]);
+  // Judged by the words and controls inside, not the wrappers between them: a
+  // rebuilt header row holds rebuilt header cells, new themselves.
   const rebuilt = (e, side) => {
+    const share = (l) => l.filter((x) => pairedSide.has(x)).length / l.length >= 0.6;
     const inner = side.filter((x) => x !== e && named(x) && contains(e, x));
-    if (inner.length < 1) return false;
-    return inner.filter((x) => pairedSide.has(x)).length / inner.length >= 0.6;
+    // A table whose column titles were all there before is not a new table,
+    // whatever was added to its header.
+    const titles = inner.filter((x) => isHead(x) || x.kind === 'heading');
+    if (titles.length && share(titles)) return true;
+    const content = inner.filter((x) => x.kind !== 'box');
+    return content.length > 0 && share(content);
+  };
+  // A link or a button new inside something that already said the same words
+  // is those words made clickable too.
+  const nowClickable = (list) => list.filter((e) => {
+    const h = e.kind === 'control' && nearestContainer(e, pairedAfter);
+    const w = bare(ownName(e));
+    const same = h && w && bare(ownName(h)) === w && bare(ownName(pairByAfter.get(h).before)) === w;
+    if (same) madeClickable.push(e);
+    return !same;
+  });
+  // One finding for the lot, not each title as new content.
+  const clickable = () => {
+    if (!madeClickable.length) return [];
+    const t = [...new Set(madeClickable.map((e) => `“${short(ownName(e).replace(/[^\p{L}\p{N}]+$/u, ''))}”`))];
+    const shown = t.length > 2 ? `${t.slice(0, 2).join(', ')} and ${t.length - 2} more` : t.join(' and ');
+    const what = madeClickable[0].role === 'button' ? 'button' : 'link';
+    return [{ ...describe(madeClickable[0], `${shown}, now ${t.length > 1 ? `${what}s` : `a ${what}`}`), inside: 0 }];
   };
   const fold = (list, side) => {
     const top = [];
@@ -1044,8 +1135,6 @@ function diffShot(beforeShot, afterShot, cfg, thresholds, noise) {
   // a record more or fewer, counted per table. A cell new (or gone) in most
   // rows at the same place across is a column, named by its heading.
   const pairedA = new Set(rows.pair.values()); const pairedB = new Set(rows.pair.keys());
-  // A sortable column's title is a link inside the header cell.
-  const isHead = (h) => h.role === 'columnheader' || /(^|\/)th:\d+(\/|$)/.test(h.path);
   const byCells = (list, rowsOf, paired, side) => {
     const loose = []; const extra = new Map(); const columns = new Map();
     // A row count means something only for a table on both sides; a table
@@ -1068,15 +1157,7 @@ function diffShot(beforeShot, afterShot, cfg, thresholds, noise) {
     for (const cells of columns.values()) {
       const rowsHit = new Set(cells.map((e) => rowsOf.get(e))).size;
       if (rowsHit < REPEAT_MIN) { loose.push(...cells); continue; }
-      const cx = cells[0].box.x + cells[0].box.w / 2;
-      // The nearest title across: a sortable title is a link only as wide as
-      // its words, narrower than the column under it.
-      let head = null; let best = 160;
-      for (const h of side) {
-        if (!isHead(h) || !named(h)) continue;
-        const d = Math.abs(h.box.x + h.box.w / 2 - cx);
-        if (d < best && h.box.y <= cells[0].box.y) { best = d; head = h; }
-      }
+      const head = headOver(cells[0], side);
       const title = head ? ownName(head).trim().toLowerCase().replace(/^./, (c) => c.toUpperCase()) : null;
       const first = cells.find(named);
       if (!first) continue;
@@ -1128,7 +1209,7 @@ function diffShot(beforeShot, afterShot, cfg, thresholds, noise) {
   // A column's own title is part of the column finding.
   const titled = (cols) => new Set(cols.filter((c) => c.title).map((c) => norm(c.title)));
   const tA = titled(colsA); const tB = titled(goneB);
-  out.added = [...colsA, ...fold(cellsA.loose, Aall).filter((e) => !tA.has(norm(e.label)))];
+  out.added = [...colsA, ...fold(nowClickable(cellsA.loose), Aall).filter((e) => !tA.has(norm(e.label))), ...clickable()];
   out.removed = [...goneB, ...fold(cellsB.loose, Ball).filter((e) => !tB.has(norm(e.label)))];
   // Rows in one version only: how many, per table, like any other list. The
   // two versions name a table differently; its paired rows say which is which.
